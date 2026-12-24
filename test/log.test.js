@@ -309,6 +309,16 @@ test("two columns of one kind: used when they agree, no table when they do not",
   }
 });
 
+test("a VIN inside a column name is not shown; ordinary long names are", () => {
+  const names = (...n) => parseLog(`time (s),${n.join()}\n${rows(5, (i) => [i, ...n.map(() => i)].join())}`).columns.map((c) => c.name);
+  assert.deepEqual(names("My car 1FTYR14U1XTA12345 rpm", "log_1ftyr14u1xta12345_load", "EngineTempSensor1", "12345678901234567", "SHRTFT11 raw"), ["My car (VIN) rpm", "log_(VIN)_load", "EngineTempSensor1", "12345678901234567", "SHRTFT11 raw"]);
+});
+
+test("our first logs named the trims without a unit", () => {
+  const log = parseLog(`t_s,rpm,maf_gps,stft1,ltft1,stft2,ltft2\n${rows(40, (i) => `${i},${705 + (i % 3)},3.59,16.41,-14.06,14.06,-13.28`)}`);
+  assert.deepEqual([trimTable(log).banks, trimTable(log).bands[0].trims.map((x) => x.toFixed(2))], [[1, 2], ["2.35", "0.78"]]);
+});
+
 test("names of FORScan, Techstream and sensor-style air flow; a dot after a zero is a decimal point", () => {
   const roles = (head) => parseLog(`${head}\n${rows(5, (i) => `${i},1500,90,8,2,3,30`)}`).columns.map((c) => c.role).join();
   assert.equal(roles("time(s),RPM.OBDII(1/min),ECT.OBDII(°C),MAF.OBDII(g/s),SHRTFT1.OBDII(%),LONGFT1.OBDII(%),LOAD.OBDII(%)"), "rpm,coolant,maf,stft1,ltft1,load");
