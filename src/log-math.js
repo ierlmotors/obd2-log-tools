@@ -8,7 +8,7 @@ export const ROLE_NAMES = {
 
 export const WARM = 70; // °C. A cold engine is fuelled on purpose, so its trims say nothing.
 export const FAR = 10; // %. The guide: a total within about ±10 % is generally considered normal.
-export const MIN_ROWS = 10, MIN_SECONDS = 5; // a band with less gets no number
+export const MIN_ROWS = 10; // a band with fewer readings that stand on their own (see `readings`) gets no number
 export const TO_GRAMS = { "g/s": 1, "g/sec": 1, "lb/min": 453.59237 / 60, "kg/h": 1 / 3.6, "kg/hr": 1 / 3.6 };
 const BANDS = {
   maf: { edges: [0, 3, 6, 10, 20, 40, Infinity], unit: "g/s" },
@@ -18,14 +18,36 @@ export const bandLabel = (from, to, unit) => (from === 0 ? `Under ${to} ${unit}`
 
 export const NO_TRIMS = "The table needs the short and the long fuel trim of a bank, in percent. This log does not have both. A short trim that reads 0 from start to end counts as missing.";
 
-export const ABSURD = "The trims in this file average more than 60 % off. That is more likely how the app saved them than what the engine did, so there is no table.";
+export const ABSURD = "Most fuel trims in this file are more than 60 % off. That is more likely how the app saved them than what the engine did, so there is no table.";
 
-/** Walks a column forward: the last value at or before a time, or NaN when that is older than `oldest` seconds. */
-export function follow(col, oldest) {
-  let i = 0, value = NaN, at = -Infinity;
+/**
+ * Walks a column forward: the last value at or before a time, or NaN when that is older than `oldest` seconds or from before a
+ * stop of the recording (`joins`): a warm engine an hour ago says nothing about this start.
+ */
+export function follow(col, oldest, joins = []) {
+  let i = 0, value = NaN, at = -Infinity, j = 0, start = -Infinity;
   return (t) => {
     for (; i < col.t.length && col.t[i] <= t; i++) if (col.v[i] === col.v[i]) { value = col.v[i]; at = col.t[i]; }
-    return t - at <= oldest ? value : NaN;
+    while (j < joins.length && joins[j] <= t) start = joins[j++];
+    return at >= start && t - at <= oldest ? value : NaN;
+  };
+}
+
+/** Short plus long. Beyond 60 % either way it is not a trim: apps save "no answer" as 99.2 or -100. */
+export const total = (short, long) => (Math.abs(short) > 60 || Math.abs(long) > 60 ? NaN : short + long);
+
+/**
+ * Counts the readings that stand on their own: at most one a second, and only when something changed since the last one. An app that
+ * asks the car slowly, or lost it, writes its last answer into many rows. Forty copies of one trim are one reading.
+ */
+export function readings() {
+  let n = 0, at = -Infinity, last = [];
+  return {
+    add(t, values) {
+      if (t - at < 0.999 || values.every((v, i) => Object.is(v, last[i]))) return;
+      n++; at = t; last = values;
+    },
+    get enough() { return n >= MIN_ROWS; },
   };
 }
 
@@ -42,29 +64,31 @@ export function trimTable(log) {
   if (!by) return { reason: "The table needs air flow (MAF) with its unit, or engine load in percent. This log has neither." };
   const fahrenheit = /^°?f$/i.test(col.coolant?.unit), warm = fahrenheit || /^°?c$/i.test(col.coolant?.unit);
   const base = col[`stft${banks[0]}`], { edges, unit } = BANDS[by];
-  const x = follow(col[by], 5), rpm = col.rpm && follow(col.rpm, 5), ect = warm && follow(col.coolant, 120);
-  const pairs = banks.map((b) => [follow(col[`stft${b}`], 5), follow(col[`ltft${b}`], 5)]);
-  const sums = edges.slice(1).map(() => ({ rows: 0, sum: banks.map(() => 0), n: banks.map(() => 0) }));
+  const last = (c, oldest = 5) => follow(c, oldest, log.joins), x = last(col[by]), rpm = col.rpm && last(col.rpm), ect = warm && last(col.coolant, 120);
+  const pairs = banks.map((b) => [last(col[`stft${b}`]), last(col[`ltft${b}`])]);
+  const sums = edges.slice(1).map(() => ({ rows: 0, sum: banks.map(() => 0), n: banks.map(() => 0), seen: banks.map(readings) }));
   const factor = by === "maf" ? TO_GRAMS[col.maf.unit.toLowerCase()] : 1;
-  let used = 0;
+  let used = 0, junk = 0;
   for (let i = 0; i < base.t.length; i++) {
     if (base.v[i] !== base.v[i]) continue;
-    const t = base.t[i], flow = x(t) * factor, turning = !rpm || rpm(t) > 0;
+    const t = base.t[i], flow = x(t) * factor, speed = rpm ? rpm(t) : 1, turning = speed > 0;
     const celsius = ect && (fahrenheit ? (ect(t) - 32) / 1.8 : ect(t));
-    const totals = pairs.map(([short, long]) => short(t) + long(t));
-    if (!turning || (ect && !(celsius >= WARM)) || !(flow >= 0) || Number.isNaN(totals[0])) continue;
+    const both = pairs.map(([short, long]) => [short(t), long(t)]), totals = both.map(([short, long]) => total(short, long));
+    if (!turning || (ect && !(celsius >= WARM)) || !(flow >= 0)) continue;
+    if (Number.isNaN(totals[0])) { if (!both[0].some(Number.isNaN)) junk++; continue; }
     const band = sums[edges.findIndex((e) => flow < e) - 1];
     used++;
     band.rows++;
-    totals.forEach((v, b) => { if (v === v) { band.sum[b] += v; band.n[b]++; } });
+    totals.forEach((v, b) => { if (v === v) { band.sum[b] += v; band.n[b]++; band.seen[b].add(t, [flow, speed, ...both[b]]); } });
   }
+  if (junk > used) return { reason: ABSURD };
   if (!used) return { reason: ect ? "No row has a warm engine (coolant at 70 °C, 158 °F, or more) together with fuel trims and air flow or load, so there is no table." : "No row has fuel trims and air flow or load together, so there is no table." };
   const all = sums.reduce((s, b) => s + b.sum[0], 0) / used;
   if (Math.abs(all) > 60) return { reason: ABSURD };
-  const enough = (n) => n >= MIN_ROWS && n * base.step >= MIN_SECONDS;
+  const real = banks.map((_, b) => b).filter((b) => sums.some((s) => s.n[b])); // a car without a bank 2 may answer "no data" for it
   return {
-    by, warm, used, banks,
-    bands: sums.map((s, i) => ({ label: bandLabel(edges[i], edges[i + 1], unit), rows: s.rows, trims: s.sum.map((v, b) => (enough(s.n[b]) ? v / s.n[b] : null)) })).filter((b) => b.rows),
+    by, warm, used, banks: real.map((b) => banks[b]),
+    bands: sums.map((s, i) => ({ label: bandLabel(edges[i], edges[i + 1], unit), rows: s.rows, trims: real.map((b) => (s.seen[b].enough ? s.sum[b] / s.n[b] : null)) })).filter((b) => b.rows),
   };
 }
 

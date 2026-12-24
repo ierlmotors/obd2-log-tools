@@ -40,9 +40,9 @@ const ROLES = [
 function roleOf(name, unit) {
   const n = name.toLowerCase();
   // Subaru's names, used by RomRaider: A/F correction is the short-term trim, A/F learning the long-term one.
-  if (unit === "%" && /trim|^(st|lt|shrt|long)ft|^a\/f (correction|learning)/.test(n) && !/sensor|oxygen|\bo2|secondary|cylinder|ft\d\d/.test(n)) {
+  if (unit === "%" && /trim|^(st|lt|shrt|long)ft|^a\/f (correction|learning)/.test(n) && !/sensor|oxygen|\bo2|secondary|cylinder|ft\d\d|\bs\d\b|b\ds\d|target|desired|command|total|cell|\+/.test(n)) {
     const kind = /short|^st|^shrt|correction/.test(n) ? "stft" : /long|^lt|learning/.test(n) ? "ltft" : "";
-    const bank = n.match(/bank ?(\d)|\bb(\d)\b|(?:ft|#)(\d)$/)?.slice(1).find(Boolean) ?? "1";
+    const bank = n.match(/bank ?(\d)|\bb(\d)\b|(?:ft|#)(\d)$/)?.slice(1).find(Boolean) ?? n.match(/\b([12])\b(?!.*\b[12]\b)/)?.[1] ?? "1";
     return kind && bank < 3 ? kind + bank : undefined;
   }
   return ROLES.find(([, words, units]) => words.test(n) && (!units || units.test(unit)))?.[0];

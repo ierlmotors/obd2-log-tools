@@ -10,10 +10,10 @@ const words = (paragraphs) => paragraphs.map((p) => p.map((x) => (typeof x === "
 
 /** A log with one row a second. `row(i)` gives the cells that differ from a warm, steady engine at 12 g/s and +4 % total. */
 function log(rows, row = () => ({}), names = {}) {
-  const usual = { rpm: 2000, maf: 12, short: 1, long: 3, coolant: 88, load: 30 };
+  const usual = { maf: 12, short: 1, long: 3, coolant: 88, load: 30 };
   const title = { rpm: "Engine RPM(rpm)", maf: "Mass Air Flow Rate(g/s)", short: "Fuel Trim Bank 1 Short Term(%)", long: "Fuel Trim Bank 1 Long Term(%)", coolant: "Engine Coolant Temperature(°C)", load: "Engine Load(%)", ...names };
   const keys = Object.keys(title).filter((k) => title[k]);
-  return parseLog([["Time(s)", ...keys.map((k) => title[k])].join(","), ...Array.from({ length: rows }, (_, i) => { const r = { ...usual, ...row(i) }; return [i, ...keys.map((k) => r[k])].join(","); })].join("\n"));
+  return parseLog([["Time(s)", ...keys.map((k) => title[k])].join(","), ...Array.from({ length: rows }, (_, i) => { const r = { rpm: 2000 + (i % 5), ...usual, ...row(i) }; return [i, ...keys.map((k) => r[k])].join(","); })].join("\n"));
 }
 const band = (table, label) => table.bands.find((b) => b.label === label);
 
@@ -25,7 +25,7 @@ test("our own drive: the bands, with only warm, steady rows below 80 % load", ()
     ["3 to 6 g/s", 122, "-12.2", "-12.8"], ["6 to 10 g/s", 14, "-5.4", "-5.4"], ["10 to 15 g/s", 15, "-4.1", "-4.5"], ["15 to 20 g/s", 18, "-2.9", "-3.1"],
     ["20 to 30 g/s", 46, "-2.6", "-2.4"], ["30 to 40 g/s", 31, "-2.2", "-1.0"], ["40 to 60 g/s", 1, null, null],
   ]);
-  assert.deepEqual([table.used, table.left], [247, { stopped: 0, cold: 0, open: 25, moving: 64, still: 4 }]);
+  assert.deepEqual([table.used, table.left], [247, { stopped: 0, cold: 0, open: 25, moving: 64, still: 4, junk: 0 }]);
   assert.deepEqual(table.bands[0].spread.map((s) => s.map((x) => x.toFixed(1))), [["-14.1", "-10.9"], ["-14.8", "-12.5"]]);
   assert.match(leftOut(table), /25 rows at 80 % engine load or more.*64 rows with the engine speed changing.*4 rows/);
 });
@@ -75,7 +75,7 @@ test("fast logs: steady is judged over a second, not between two rows a moment a
 
 test("one value per line (Car Scanner): the readings around a trim are found", () => {
   const lines = ["SECONDS;PID;VALUE;UNITS"];
-  for (let i = 0; i < 40; i++) lines.push(...[["Engine RPM", 2000, "rpm"], ["MAF air flow rate", 12, "g/sec"], ["Engine coolant temperature", 88, "℃"], ["Long term fuel % trim - Bank 1", 3, "%"], ["Short term fuel % trim - Bank 1", 1, "%"]].map(([n, v, u], k) => `"${i + k / 10}";"${n}";"${v}";"${u}"`));
+  for (let i = 0; i < 40; i++) lines.push(...[["Engine RPM", 2000 + (i % 5), "rpm"], ["MAF air flow rate", 12, "g/sec"], ["Engine coolant temperature", 88, "℃"], ["Long term fuel % trim - Bank 1", 3, "%"], ["Short term fuel % trim - Bank 1", 1, "%"]].map(([n, v, u], k) => `"${i + k / 10}";"${n}";"${v}";"${u}"`));
   const table = mafTable(parseLog(lines.join("\n")));
   assert.deepEqual(table.bands.map((b) => [b.label, b.trims[0]]), [["10 to 15 g/s", 4]]);
   assert.ok(table.used >= 38);

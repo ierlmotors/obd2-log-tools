@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { LogError, MAX_COLUMNS, createReader, encodingOf, parseLog } from "../src/log-parse.js";
 import { clock, explain, forumText, thin, trimTable, valueAt } from "../src/log-math.js";
+import { mafTable } from "../src/maf-math.js";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const near = (a, b, eps = 1e-3) => assert.ok(Math.abs(a - b) < eps, `${a} is not ${b}`);
@@ -194,7 +195,7 @@ test("encodings: UTF-8 with and without BOM, UTF-16, and the old Windows one tha
   assert.equal(encodingOf(new TextEncoder().encode("ECT(°").slice(0, 5)), "utf-8"); // cut inside a letter
 });
 
-const trims = (n, { ect = 90, unit = "°C", maf = (i) => (i % 2 ? 4 : 30), mafUnit = "g/s", b1 = () => 1, b2, rpm = () => 900 } = {}) => parseLog([
+const trims = (n, { ect = 90, unit = "°C", maf = (i) => (i % 2 ? 4 : 30), mafUnit = "g/s", b1 = () => 1, b2, rpm = (i) => 900 + (i % 3) } = {}) => parseLog([
   `time (s),Engine RPM(rpm),Engine Coolant Temperature(${unit}),Mass Air Flow Rate(${mafUnit}),Fuel Trim Bank 1 Short Term(%),Fuel Trim Bank 1 Long Term(%)${b2 ? ",Fuel Trim Bank 2 Short Term(%),Fuel Trim Bank 2 Long Term(%)" : ""}`,
   rows(n, (i) => [i, rpm(i), typeof ect === "function" ? ect(i) : ect, maf(i), b1(i), 0, ...(b2 ? [b2(i), 0] : [])].join()),
 ].join("\n"));
@@ -217,7 +218,7 @@ test("the trim table turns lb/min and kg/h into g/s, and refuses an air flow wit
 });
 
 test("engine load stands in when there is no air flow", () => {
-  const log = parseLog(`time (s),rpm,Engine Coolant Temperature(°C),Engine Load(%),SHRTFT1(%),LONGFT1(%)\n${rows(60, (i) => `${i},900,90,${i % 2 ? 22 : 65},2,3`)}`);
+  const log = parseLog(`time (s),rpm,Engine Coolant Temperature(°C),Engine Load(%),SHRTFT1(%),LONGFT1(%)\n${rows(60, (i) => `${i},${900 + (i % 3)},90,${i % 2 ? 22 : 65},2,3`)}`);
   const table = trimTable(log);
   assert.equal(table.by, "load");
   assert.deepEqual(table.bands.map((b) => [b.label, b.rows, b.trims[0]]), [["20 to 40 %", 30, 5], ["60 to 80 %", 30, 5]]);
@@ -227,8 +228,53 @@ test("a band with too few rows gives no number", () => {
   const table = trimTable(trims(60, { maf: (i) => (i < 9 ? 50 : 4) }));
   assert.deepEqual(table.bands.map((b) => [b.label, b.rows, b.trims[0]]), [["3 to 6 g/s", 51, 1], ["40 g/s and up", 9, null]]);
   // 40 rows a second: ten rows are a quarter of a second, too short to mean anything
-  const fast = parseLog(`time (s),rpm,ECT(°C),Mass Airflow (g/s),STFT1(%),LTFT1(%)\n${rows(400, (i) => `${i / 40},900,90,${i < 20 ? 50 : 4},1,1`)}`);
+  const fast = parseLog(`time (s),rpm,ECT(°C),Mass Airflow (g/s),STFT1(%),LTFT1(%)\n${rows(600, (i) => `${i / 40},${900 + (i % 3)},90,${i < 20 ? 50 : 4},1,1`)}`);
   assert.deepEqual(trimTable(fast).bands.map((b) => b.trims[0]), [2, null]);
+});
+
+/** Rows written `rate` times a second by an app that asks the car only every `every` seconds and repeats its answers in between. */
+const held = (seconds, rate, every, cells) => parseLog(["Time (s),Engine RPM (rpm),Coolant (°C),MAF (g/s),Fuel Trim Bank 1 Short Term (%),Fuel Trim Bank 1 Long Term (%)",
+  ...Array.from({ length: seconds * rate }, (_, i) => [i / rate, ...cells(Math.floor(i / rate / every))].join())].join("\n"));
+const nothing = (table) => !table.bands || table.bands.every((b) => b.trims.every((x) => x === null));
+
+test("one answer repeated in many rows is one reading, not a table", () => {
+  for (const every of [2, 6, 9]) {
+    const log = held(120, 20, every, (n) => (n === 5 ? [1500, 90, 8, 12.5, 6.25] : [1500 + (n % 3), 90, 4, n % 2, 0]));
+    for (const table of [trimTable(log), mafTable(log)]) assert.equal(table.bands.find((b) => b.label === "6 to 10 g/s").trims[0], null, `every ${every} s`);
+  }
+  assert.ok(nothing(trimTable(held(60, 10, 60, () => [1500, 90, 8, 12.5, 6.25]))), "an app that lost the car and goes on writing");
+  assert.equal(trimTable(held(60, 10, 1, (n) => [1500 + (n % 3), 90, 8, 2, 1])).bands[0].trims[0], 3, "one answer a second for a minute is enough");
+});
+
+test("a changing engine speed is seen through repeated answers", () => {
+  const swing = (every) => (n) => { const far = Math.abs(((n * every) % 12) - 6); return [1000 + far * 300, 90, 5 + far * 8, 8 - far * 3, 0]; };
+  for (const every of [1, 2, 3]) assert.ok(nothing(mafTable(held(120, 10, every, swing(every)))), `every ${every} s`);
+});
+
+test("99.2 and -100 % mean no answer and stay out of the averages", () => {
+  for (const junk of [99.21875, -100]) {
+    const log = trims(100, { maf: () => 8, b1: (i) => (i % 10 ? 2 : junk) });
+    assert.deepEqual([trimTable(log).bands[0].trims[0], mafTable(log).bands[0].trims[0], mafTable(log).left.junk], [2, 2, 10]);
+  }
+  const noBank2 = trims(60, { b2: () => 99.21875 });
+  assert.deepEqual([trimTable(noBank2).banks, mafTable(noBank2).banks], [[1], [1]], "a car that answers so for a bank it does not have");
+});
+
+test("a warm reading from before a stop does not count for the next start", () => {
+  const log = parseLog(`time (s),Engine RPM(rpm),Engine Coolant Temperature(°C),Mass Air Flow Rate(g/s),STFT1(%),LTFT1(%)\n${rows(80, (i) => (i < 40 ? `${i},${900 + (i % 3)},90,8,1,0` : `${i + 4000},${900 + (i % 3)},,8,25,0`))}`);
+  assert.equal(log.joins.length, 1);
+  assert.deepEqual([trimTable(log).used, trimTable(log).bands[0].trims[0], mafTable(log).used], [40, 1, 40]);
+});
+
+test("columns that only look like the trims are left alone, wherever they stand", () => {
+  for (const name of ["SHRTFT11 (%)", "SHRTFT12 (%)", "STFT B1S2 (%)", "Short term fuel trim target (%)", "Total short+long trim B1 (%)", "Fuel Trim STFT+LTFT total (%)", "Commanded MAF (g/s)", "EGR MAF (g/s)",
+    "Long Term Fuel Trim Cell", "Long Term Fuel Trim Learned Cells (%)", "Target coolant temp (°C)", "Transmission coolant temp (°C)", "Engine RPM rate (rpm/s)", "Engine speed setpoint (rpm)"]) {
+    const log = parseLog(`time (s),${name},Engine RPM(rpm),Engine Coolant Temperature(°C),Mass Air Flow Rate(g/s),STFT1(%),LTFT1(%)\n${rows(60, (i) => `${i},50,${900 + (i % 3)},90,8,1,1`)}`);
+    assert.equal(log.columns[0].role, undefined, name);
+    assert.deepEqual(trimTable(log).bands.map((b) => [b.label, b.trims[0]]), [["6 to 10 g/s", 2]], name);
+  }
+  const two = parseLog(`time (s),Fuel Trim Short 2 (%),Fuel Trim Long 2 (%),Fuel Trim Short 1 (%),Fuel Trim Long 1 (%)\n${rows(5, (i) => `${i},20,0,1,1`)}`);
+  assert.deepEqual(two.columns.map((c) => c.role), ["stft2", "ltft2", "stft1", "ltft1"]);
 });
 
 test("trims no engine can have are not averaged into a table", () => {

@@ -1,7 +1,7 @@
 // The MAF check (/maf-scaling-calculator): total fuel trim by air flow, from the rows of a log where a trim says something
 // about the air flow reading. It measures and nothing more: no corrected table for an engine computer comes out of here.
 // No DOM, so node --test can run it.
-import { ABSURD, FAR, MIN_ROWS, MIN_SECONDS, NO_TRIMS, TO_GRAMS, WARM, bandLabel, explain, follow, lengthText, signed } from "./log-math.js";
+import { ABSURD, FAR, NO_TRIMS, TO_GRAMS, WARM, bandLabel, explain, follow, lengthText, readings, signed, total } from "./log-math.js";
 
 // The limits our app uses for the same job.
 const STEADY = 150; // rpm per second. Faster than that, the readings of one row belong to different moments.
@@ -9,8 +9,11 @@ const OPEN_LOAD = 80; // %. From here on the engine computer may stop correcting
 const RUNNING = 400; // rpm
 const EDGES = [0, 3, 6, 10, 15, 20, 30, 40, 60, 80, Infinity]; // g/s
 
-/** Walks a column forward: the places of the last value at a time, of one at least a second before it and of one after it. */
-function around({ t, v }) {
+/**
+ * Walks a column forward: the places of the last value at a time, of one at least a second before it and of one after it. With
+ * `other` it looks on, up to 10 s, for a value that differs: an app may repeat its last answer for seconds.
+ */
+function around({ t, v }, other) {
   let i = 0;
   return (at) => {
     while (i + 1 < t.length && t[i + 1] <= at) i++;
@@ -21,7 +24,7 @@ function around({ t, v }) {
       for (let j = here + way; j >= 0 && j < t.length && Math.abs(t[j] - t[here]) <= 10; j += way) {
         if (v[j] !== v[j]) continue;
         far = j;
-        if (Math.abs(t[j] - t[here]) >= 1) break;
+        if (Math.abs(t[j] - t[here]) >= 1 && !(other && v[j] === v[here])) break;
       }
       return far;
     };
@@ -30,7 +33,7 @@ function around({ t, v }) {
 }
 /** The fastest change around a moment, per second; NaN when there is nothing to compare with. */
 function pace(col) {
-  const near = around(col), { t, v } = col;
+  const near = around(col, true), { t, v } = col;
   return (at) => {
     const [a, here, b] = near(at), rates = [a, b].filter((k) => k !== here).map((k) => Math.abs(v[k] - v[here]) / Math.abs(t[k] - t[here]));
     return rates.length ? Math.max(...rates) : NaN;
@@ -65,34 +68,36 @@ export function mafTable(log) {
   if (!col.rpm) return { reason: "This check needs the engine speed, to tell steady driving from speeding up and slowing down. This log does not have it." };
   const fahrenheit = /^°?f$/i.test(col.coolant?.unit), warm = fahrenheit || /^°?c$/i.test(col.coolant?.unit);
   const base = col[`stft${banks[0]}`], factor = TO_GRAMS[col.maf.unit.toLowerCase()];
-  const flow = follow(col.maf, 5), rpm = follow(col.rpm, 5), ect = warm && follow(col.coolant, 120), load = col.load && follow(col.load, 5), loop = col.loop && follow(col.loop, 5);
+  const last = (c, oldest = 5) => follow(c, oldest, log.joins);
+  const flow = last(col.maf), rpm = last(col.rpm), ect = warm && last(col.coolant, 120), load = col.load && last(col.load), loop = col.loop && last(col.loop);
   const change = pace(col.rpm), still = banks.map((b) => zero(col[`stft${b}`]));
-  const pairs = banks.map((b) => [follow(col[`stft${b}`], 5), follow(col[`ltft${b}`], 5)]);
-  const left = { stopped: 0, cold: 0, open: 0, moving: 0, still: 0 }, found = EDGES.slice(1).map(() => ({ rows: 0, totals: banks.map(() => []) }));
+  const pairs = banks.map((b) => [last(col[`stft${b}`]), last(col[`ltft${b}`])]);
+  const left = { stopped: 0, cold: 0, open: 0, moving: 0, still: 0, junk: 0 }, found = EDGES.slice(1).map(() => ({ rows: 0, totals: banks.map(() => []), seen: banks.map(readings) }));
   let used = 0;
   for (let i = 0; i < base.t.length; i++) {
     if (base.v[i] !== base.v[i]) continue;
     const t = base.t[i], grams = flow(t) * factor, turning = rpm(t), celsius = ect && (fahrenheit ? (ect(t) - 32) / 1.8 : ect(t));
-    const totals = pairs.map(([short, long]) => short(t) + long(t)), state = loop && loop(t), full = load && load(t) >= OPEN_LOAD;
+    const both = pairs.map(([short, long]) => [short(t), long(t)]), totals = both.map(([short, long]) => total(short, long)), state = loop && loop(t), full = load && load(t) >= OPEN_LOAD;
     const moving = !(change(t) <= STEADY), stuck = still.map((is) => is(t)).every(Boolean);
-    if (!(grams >= 0) || !totals.some((x) => x === x) || turning !== turning) continue;
+    if (!(grams >= 0) || turning !== turning) continue;
+    if (!totals.some((x) => x === x)) { if (both.some((x) => !x.some(Number.isNaN))) left.junk++; continue; }
     // Where the log says whether the loop is closed, that counts. Where it does not: high load, or a short trim standing at 0.
     const why = turning < RUNNING ? "stopped" : ect && !(celsius >= WARM) ? "cold" : (loop ? state !== 2 && state !== 16 : full) ? "open" : moving ? "moving" : !loop && stuck ? "still" : null;
     if (why) { left[why]++; continue; }
     const band = found[EDGES.findIndex((e) => grams < e) - 1];
     used++;
     band.rows++;
-    totals.forEach((x, b) => { if (x === x) band.totals[b].push(x); });
+    totals.forEach((x, b) => { if (x === x) { band.totals[b].push(x); band.seen[b].add(t, [grams, turning, ...both[b]]); } });
   }
+  if (left.junk > used) return { reason: ABSURD, left, status: Boolean(loop) };
   if (!used) return { reason: "No row of this log is left to check.", left, status: Boolean(loop) };
-  const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length, all = found.flatMap((b) => b.totals[0]);
+  const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length, real = banks.map((_, b) => b).filter((b) => found.some((f) => f.totals[b].length)), all = found.flatMap((b) => b.totals[real[0]]);
   if (Math.abs(mean(all)) > 60) return { reason: ABSURD };
-  const enough = (values) => values.length >= MIN_ROWS && values.length * base.step >= MIN_SECONDS;
   return {
-    by: "maf", banks, warm, status: Boolean(loop), used, left,
+    by: "maf", banks: real.map((b) => banks[b]), warm, status: Boolean(loop), used, left,
     bands: found.map((b, i) => ({
       label: bandLabel(EDGES[i], EDGES[i + 1], "g/s"), rows: b.rows,
-      trims: b.totals.map((v) => (enough(v) ? mean(v) : null)), spread: b.totals.map((v) => (enough(v) ? middleHalf(v) : null)),
+      trims: real.map((k) => (b.seen[k].enough ? mean(b.totals[k]) : null)), spread: real.map((k) => (b.seen[k].enough ? middleHalf(b.totals[k]) : null)),
     })).filter((b) => b.rows),
   };
 }
@@ -100,8 +105,8 @@ export function mafTable(log) {
 /** Which rows did not count, and why, in one sentence; empty when all did. */
 export function leftOut({ left = {}, status }) {
   const words = {
-    stopped: "with the engine not running", cold: "with a cold engine (coolant under 70 °C, 158 °F)", open: status ? "with the engine not in closed loop" : "at 80 % engine load or more",
-    moving: "with the engine speed changing by more than 150 rpm in a second", still: "where the short trim stood still at 0",
+    stopped: "with the engine not running", cold: "with a cold engine (coolant under 70 °C, 158 °F, or not read yet)", open: status ? "with the engine not in closed loop" : "at 80 % engine load or more",
+    moving: "with the engine speed changing by more than 150 rpm in a second", still: "where the short trim stood still at 0", junk: "with a fuel trim beyond 60 %, which means the car gave no answer",
   };
   const parts = Object.entries(left).filter(([, n]) => n).map(([why, n]) => `${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"} ${words[why]}`);
   return parts.length ? `Left out: ${parts.join(", ")}.` : "";
