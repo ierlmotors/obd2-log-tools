@@ -25,7 +25,7 @@ test("our own drive: the bands, with only warm, steady rows below 80 % load", ()
     ["3 to 6 g/s", 122, "-12.2", "-12.8"], ["6 to 10 g/s", 14, "-5.4", "-5.4"], ["10 to 15 g/s", 15, "-4.1", "-4.5"], ["15 to 20 g/s", 18, "-2.9", "-3.1"],
     ["20 to 30 g/s", 46, "-2.6", "-2.4"], ["30 to 40 g/s", 31, "-2.2", "-1.0"], ["40 to 60 g/s", 1, null, null],
   ]);
-  assert.deepEqual([table.used, table.left], [247, { stopped: 0, cold: 0, open: 25, moving: 64, still: 4, junk: 0 }]);
+  assert.deepEqual([table.used, table.left], [247, { stopped: 0, cold: 0, open: 25, moving: 64, still: 4, junk: 0, apart: 0 }]);
   assert.deepEqual(table.bands[0].spread.map((s) => s.map((x) => x.toFixed(1))), [["-14.1", "-10.9"], ["-14.8", "-12.5"]]);
   assert.match(leftOut(table), /25 rows at 80 % engine load or more.*64 rows with the engine speed changing.*4 rows/);
 });

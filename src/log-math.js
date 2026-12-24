@@ -9,7 +9,7 @@ export const ROLE_NAMES = {
 export const WARM = 70; // °C. A cold engine is fuelled on purpose, so its trims say nothing.
 export const FAR = 10; // %. The guide: a total within about ±10 % is generally considered normal.
 export const MIN_ROWS = 10; // a band with fewer readings that stand on their own (see `readings`) gets no number
-export const TO_GRAMS = { "g/s": 1, "g/sec": 1, "lb/min": 453.59237 / 60, "kg/h": 1 / 3.6, "kg/hr": 1 / 3.6 };
+export const TO_GRAMS = { "g/s": 1, "g/sec": 1, "gm/s": 1, "gm/sec": 1, "lb/min": 453.59237 / 60, "kg/h": 1 / 3.6, "kg/hr": 1 / 3.6 };
 const BANDS = {
   maf: { edges: [0, 3, 6, 10, 20, 40, Infinity], unit: "g/s" },
   load: { edges: [0, 20, 40, 60, 80, Infinity], unit: "%" },
@@ -33,6 +33,44 @@ export function follow(col, oldest, joins = []) {
   };
 }
 
+/**
+ * A column at the moment another reading was taken. Apps that ask for one reading after the other can be seconds late, and by then
+ * the engine does something else. So: a value within a second, or the last one (5 s) when the next one is in the same `place`.
+ */
+export function beside(col, place, joins = []) {
+  const known = [];
+  for (let i = 0; i < col.t.length; i++) if (col.v[i] === col.v[i]) known.push(i);
+  let k = 0, j = 0, start = -Infinity;
+  return (t) => {
+    while (k < known.length && col.t[known[k]] <= t) k++;
+    while (j < joins.length && joins[j] <= t) start = joins[j++];
+    const a = known[k - 1], b = known[k];
+    const since = a !== undefined && col.t[a] >= start ? t - col.t[a] : Infinity, until = b !== undefined && col.t[b] < (joins[j] ?? Infinity) ? col.t[b] - t : Infinity;
+    if (since <= 1.001) return col.v[a];
+    if (until <= 1.001) return col.v[b];
+    return since <= 5 && until <= 5 && place(col.v[a]) === place(col.v[b]) ? col.v[a] : NaN;
+  };
+}
+
+const APART = { maf: [1, 0.1], load: [5, 0.1], rpm: [100, 0.05], stft1: [3, 0], ltft1: [3, 0], stft2: [3, 0], ltft2: [3, 0] };
+/** Two columns of one kind that disagree: which one is right is not ours to guess. Gives the sentence, or null. */
+export function clash(log, roles) {
+  for (const twin of log.columns) {
+    if (!roles.includes(twin.twin) || !APART[twin.twin]) continue;
+    const first = log.columns.find((c) => c.role === twin.twin), [least, part] = APART[twin.twin];
+    const grams = (c) => (twin.twin === "maf" ? TO_GRAMS[c.unit.toLowerCase()] : 1), at = beside(first, () => 0, log.joins);
+    let both = 0, off = 0;
+    for (let i = 0; i < twin.t.length; i++) {
+      const x = at(twin.t[i]) * grams(first), y = twin.v[i] * grams(twin);
+      if (x !== x || y !== y) continue;
+      both++;
+      if (Math.abs(x - y) > Math.max(least, part * Math.abs(x))) off++;
+    }
+    if (off > both / 5) return `This log has two columns for the same reading (${ROLE_NAMES[twin.twin].toLowerCase()}) and they disagree, so there is no table.`;
+  }
+  return null;
+}
+
 /** Short plus long. Beyond 60 % either way it is not a trim: apps save "no answer" as 99.2 or -100. */
 export const total = (short, long) => (Math.abs(short) > 60 || Math.abs(long) > 60 ? NaN : short + long);
 
@@ -53,8 +91,8 @@ export function readings() {
 
 /**
  * Total trim (short + long) per bank, averaged by air flow or, without one, by engine load. Warm rows with the engine running
- * only. A row is one reading of the short trim; the other values are the last ones read, at most 5 s before.
- * Gives { by, warm, used, banks, bands: [{ label, rows, trims }] }, or { reason } when there is no honest table.
+ * only. A row is one reading of the short trim, with the air flow of that moment (see `beside`); the other values are the last
+ * ones read, at most 5 s before. Gives { by, warm, used, apart, banks, bands: [{ label, rows, trims }] }, or { reason } when there is no honest table.
  */
 export function trimTable(log) {
   const col = Object.fromEntries(log.columns.filter((c) => c.role).map((c) => [c.role, c]));
@@ -62,19 +100,23 @@ export function trimTable(log) {
   if (!banks.length) return { reason: NO_TRIMS };
   const by = col.maf ? "maf" : col.load ? "load" : null;
   if (!by) return { reason: "The table needs air flow (MAF) with its unit, or engine load in percent. This log has neither." };
+  const two = clash(log, [by, "rpm", ...banks.flatMap((b) => [`stft${b}`, `ltft${b}`])]);
+  if (two) return { reason: two };
   const fahrenheit = /^°?f$/i.test(col.coolant?.unit), warm = fahrenheit || /^°?c$/i.test(col.coolant?.unit);
   const base = col[`stft${banks[0]}`], { edges, unit } = BANDS[by];
-  const last = (c, oldest = 5) => follow(c, oldest, log.joins), x = last(col[by]), rpm = col.rpm && last(col.rpm), ect = warm && last(col.coolant, 120);
-  const pairs = banks.map((b) => [last(col[`stft${b}`]), last(col[`ltft${b}`])]);
+  const last = (c, oldest = 5) => follow(c, oldest, log.joins), rpm = col.rpm && last(col.rpm), ect = warm && last(col.coolant, 120);
+  const pairs = banks.map((b) => [beside(col[`stft${b}`], Math.round, log.joins), last(col[`ltft${b}`])]);
   const sums = edges.slice(1).map(() => ({ rows: 0, sum: banks.map(() => 0), n: banks.map(() => 0), seen: banks.map(readings) }));
   const factor = by === "maf" ? TO_GRAMS[col.maf.unit.toLowerCase()] : 1;
-  let used = 0, junk = 0;
+  const x = beside(col[by], (v) => edges.findIndex((e) => v * factor < e), log.joins);
+  let used = 0, junk = 0, apart = 0;
   for (let i = 0; i < base.t.length; i++) {
     if (base.v[i] !== base.v[i]) continue;
     const t = base.t[i], flow = x(t) * factor, speed = rpm ? rpm(t) : 1, turning = speed > 0;
     const celsius = ect && (fahrenheit ? (ect(t) - 32) / 1.8 : ect(t));
     const both = pairs.map(([short, long]) => [short(t), long(t)]), totals = both.map(([short, long]) => total(short, long));
-    if (!turning || (ect && !(celsius >= WARM)) || !(flow >= 0)) continue;
+    if (!turning || (ect && !(celsius >= WARM))) continue;
+    if (!(flow >= 0)) { apart++; continue; }
     if (Number.isNaN(totals[0])) { if (!both[0].some(Number.isNaN)) junk++; continue; }
     const band = sums[edges.findIndex((e) => flow < e) - 1];
     used++;
@@ -82,12 +124,13 @@ export function trimTable(log) {
     totals.forEach((v, b) => { if (v === v) { band.sum[b] += v; band.n[b]++; band.seen[b].add(t, [flow, speed, ...both[b]]); } });
   }
   if (junk > used) return { reason: ABSURD };
+  if (!used && apart) return { reason: `No fuel trim in this log has ${by === "maf" ? "an air flow" : "an engine load"} reading from the same second, so there is no table. Log fewer readings at once.` };
   if (!used) return { reason: ect ? "No row has a warm engine (coolant at 70 °C, 158 °F, or more) together with fuel trims and air flow or load, so there is no table." : "No row has fuel trims and air flow or load together, so there is no table." };
   const all = sums.reduce((s, b) => s + b.sum[0], 0) / used;
   if (Math.abs(all) > 60) return { reason: ABSURD };
   const real = banks.map((_, b) => b).filter((b) => sums.some((s) => s.n[b])); // a car without a bank 2 may answer "no data" for it
   return {
-    by, warm, used, banks: real.map((b) => banks[b]),
+    by, warm, used, apart, banks: real.map((b) => banks[b]),
     bands: sums.map((s, i) => ({ label: bandLabel(edges[i], edges[i + 1], unit), rows: s.rows, trims: real.map((b) => (s.seen[b].enough ? s.sum[b] / s.n[b] : null)) })).filter((b) => b.rows),
   };
 }

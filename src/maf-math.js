@@ -1,7 +1,7 @@
 // The MAF check (/maf-scaling-calculator): total fuel trim by air flow, from the rows of a log where a trim says something
 // about the air flow reading. It measures and nothing more: no corrected table for an engine computer comes out of here.
 // No DOM, so node --test can run it.
-import { ABSURD, FAR, NO_TRIMS, TO_GRAMS, WARM, bandLabel, explain, follow, lengthText, readings, signed, total } from "./log-math.js";
+import { ABSURD, FAR, NO_TRIMS, TO_GRAMS, WARM, bandLabel, beside, clash, explain, follow, lengthText, readings, signed, total } from "./log-math.js";
 
 // The limits our app uses for the same job.
 const STEADY = 150; // rpm per second. Faster than that, the readings of one row belong to different moments.
@@ -56,8 +56,8 @@ function middleHalf(values) {
 }
 
 /**
- * Total trim (short + long) per bank by air flow, in g/s. A row is one reading of the short trim; the other values are the last
- * ones read, at most 5 s before. Gives { by, banks, warm, status, used, left, bands: [{ label, rows, trims, spread }] }, where
+ * Total trim (short + long) per bank by air flow, in g/s. A row is one reading of the short trim, with the air flow of that
+ * moment (see `beside`); the other values are the last ones read, at most 5 s before. Gives { by, banks, warm, status, used, left, bands: [{ label, rows, trims, spread }] }, where
  * `left` counts the rows that say nothing about the sensor, or { reason, left } when there is no honest table.
  */
 export function mafTable(log) {
@@ -66,20 +66,23 @@ export function mafTable(log) {
   if (!col.maf) return { reason: "This check needs the air flow reading (MAF) with its unit, and this log has none. Some engines have no air flow sensor and report manifold pressure instead. The check does not work on those." };
   if (!banks.length) return { reason: NO_TRIMS };
   if (!col.rpm) return { reason: "This check needs the engine speed, to tell steady driving from speeding up and slowing down. This log does not have it." };
+  const two = clash(log, ["maf", "rpm", ...banks.flatMap((b) => [`stft${b}`, `ltft${b}`])]);
+  if (two) return { reason: two };
   const fahrenheit = /^°?f$/i.test(col.coolant?.unit), warm = fahrenheit || /^°?c$/i.test(col.coolant?.unit);
   const base = col[`stft${banks[0]}`], factor = TO_GRAMS[col.maf.unit.toLowerCase()];
   const last = (c, oldest = 5) => follow(c, oldest, log.joins);
-  const flow = last(col.maf), rpm = last(col.rpm), ect = warm && last(col.coolant, 120), load = col.load && last(col.load), loop = col.loop && last(col.loop);
+  const flow = beside(col.maf, (v) => EDGES.findIndex((e) => v * factor < e), log.joins), rpm = last(col.rpm), ect = warm && last(col.coolant, 120), load = col.load && last(col.load), loop = col.loop && last(col.loop);
   const change = pace(col.rpm), still = banks.map((b) => zero(col[`stft${b}`]));
-  const pairs = banks.map((b) => [last(col[`stft${b}`]), last(col[`ltft${b}`])]);
-  const left = { stopped: 0, cold: 0, open: 0, moving: 0, still: 0, junk: 0 }, found = EDGES.slice(1).map(() => ({ rows: 0, totals: banks.map(() => []), seen: banks.map(readings) }));
+  const pairs = banks.map((b) => [beside(col[`stft${b}`], Math.round, log.joins), last(col[`ltft${b}`])]);
+  const left = { stopped: 0, cold: 0, open: 0, moving: 0, still: 0, junk: 0, apart: 0 }, found = EDGES.slice(1).map(() => ({ rows: 0, totals: banks.map(() => []), seen: banks.map(readings) }));
   let used = 0;
   for (let i = 0; i < base.t.length; i++) {
     if (base.v[i] !== base.v[i]) continue;
     const t = base.t[i], grams = flow(t) * factor, turning = rpm(t), celsius = ect && (fahrenheit ? (ect(t) - 32) / 1.8 : ect(t));
     const both = pairs.map(([short, long]) => [short(t), long(t)]), totals = both.map(([short, long]) => total(short, long)), state = loop && loop(t), full = load && load(t) >= OPEN_LOAD;
     const moving = !(change(t) <= STEADY), stuck = still.map((is) => is(t)).every(Boolean);
-    if (!(grams >= 0) || turning !== turning) continue;
+    if (turning !== turning) continue;
+    if (!(grams >= 0)) { left.apart++; continue; }
     if (!totals.some((x) => x === x)) { if (both.some((x) => !x.some(Number.isNaN))) left.junk++; continue; }
     // Where the log says whether the loop is closed, that counts. Where it does not: high load, or a short trim standing at 0.
     const why = turning < RUNNING ? "stopped" : ect && !(celsius >= WARM) ? "cold" : (loop ? state !== 2 && state !== 16 : full) ? "open" : moving ? "moving" : !loop && stuck ? "still" : null;
@@ -107,6 +110,7 @@ export function leftOut({ left = {}, status }) {
   const words = {
     stopped: "with the engine not running", cold: "with a cold engine (coolant under 70 °C, 158 °F, or not read yet)", open: status ? "with the engine not in closed loop" : "at 80 % engine load or more",
     moving: "with the engine speed changing by more than 150 rpm in a second", still: "where the short trim stood still at 0", junk: "with a fuel trim beyond 60 %, which means the car gave no answer",
+    apart: "with no air flow reading from the same second",
   };
   const parts = Object.entries(left).filter(([, n]) => n).map(([why, n]) => `${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"} ${words[why]}`);
   return parts.length ? `Left out: ${parts.join(", ")}.` : "";

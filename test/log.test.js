@@ -277,6 +277,47 @@ test("columns that only look like the trims are left alone, wherever they stand"
   assert.deepEqual(two.columns.map((c) => c.role), ["stft2", "ltft2", "stft1", "ltft1"]);
 });
 
+/** One value per line, as Car Scanner writes it: every `round` seconds the air flow, the engine speed and, `late` seconds on, the trims. */
+const asked = (rounds, round, late, state) => parseLog(['"SECONDS";"PID";"VALUE";"UNITS"', ...Array.from({ length: rounds }, (_, i) => {
+  const t = i * round, line = (at, pid, value, unit) => `"${at.toFixed(2)}";"${pid}";"${value}";"${unit}"`;
+  return [line(t, "MAF air flow rate", state(t).flow, "g/sec"), line(t + 0.05, "Engine RPM", 2000 + (i % 3), "rpm"),
+    line(t + late, "Short term fuel % trim - Bank 1", state(t + late).trim, "%"), line(t + late + 0.05, "Long term fuel % trim - Bank 1", 0, "%")].join("\n");
+})].join("\n"));
+
+test("a trim read seconds after the air flow is not put down to that air flow", () => {
+  const swing = (length) => (t) => (Math.floor(t / length) % 2 ? { flow: 30, trim: -8 } : { flow: 8, trim: 12 });
+  for (const [round, late] of [[4, 2.9], [4, 2], [5, 2.5], [1, 0.3]]) {
+    const log = asked(400, round, late, swing(11));
+    for (const table of [trimTable(log), mafTable(log)]) {
+      const at = (label) => table.bands.find((b) => b.label.startsWith(label)).trims[0];
+      const wrong = Math.max(Math.abs(at("6 to") - 12), Math.abs((table.bands.find((b) => /^(20|30) to 40/.test(b.label)).trims[0]) + 8));
+      assert.ok(wrong < 1, `round ${round} s, trim ${late} s late: ${wrong} off`);
+    }
+    if (round > 1) assert.ok(trimTable(log).apart > 50 && mafTable(log).left.apart > 50, "and the rows left out are counted");
+  }
+  assert.match(trimTable(asked(100, 9, 4, swing(9))).reason, /from the same second/);
+  assert.equal(trimTable(asked(100, 4, 2.9, (t) => ({ flow: 8 + (t % 1), trim: 5 }))).bands[0].trims[0], 5, "a slow app is fine while the air flow stays in its band");
+});
+
+test("two columns of one kind: used when they agree, no table when they do not", () => {
+  const two = (name, value) => parseLog(`time (s),Engine RPM (rpm),Mass Air Flow Rate (g/s),STFT1 (%),LTFT1 (%),${name}\n${rows(60, (i) => `${i},${900 + (i % 3)},8,1,1,${value(i)}`)}`);
+  for (const [name, value] of [["Mass Airflow (g/s)", () => 8.2], ["Mass Air Flow Rate (g/s)", () => 8], ["MAF (kg/h)", () => 28.8], ["MAF (g/s)", () => 0], ["Engine RPM (SAE) (rpm)", () => 940], ["Load (%)", () => 30]]) {
+    for (const table of [trimTable(two(name, value)), mafTable(two(name, value))]) assert.equal(table.bands?.[0].trims[0], 2, `${name}: ${table.reason}`);
+  }
+  for (const [name, value] of [["Mass Air Flow Rate (g/s)", () => 37], ["MAF (kg/h)", () => 8], ["Short term fuel trim bank 1 (%)", () => 15]]) {
+    for (const table of [trimTable(two(name, value)), mafTable(two(name, value))]) assert.match(table.reason ?? "", /two columns for the same reading/, name);
+  }
+});
+
+test("names of FORScan, Techstream and sensor-style air flow; a dot after a zero is a decimal point", () => {
+  const roles = (head) => parseLog(`${head}\n${rows(5, (i) => `${i},1500,90,8,2,3,30`)}`).columns.map((c) => c.role).join();
+  assert.equal(roles("time(s),RPM.OBDII(1/min),ECT.OBDII(°C),MAF.OBDII(g/s),SHRTFT1.OBDII(%),LONGFT1.OBDII(%),LOAD.OBDII(%)"), "rpm,coolant,maf,stft1,ltft1,load");
+  assert.equal(roles("Time (s),Engine Speed (rpm),Coolant Temp (°C),MAF (gm/s),Short FT #1 (%),Long FT #1 (%),Calculate Load (%)"), "rpm,coolant,maf,stft1,ltft1,load");
+  for (const name of ["Mass air flow sensor A (g/s)", "Mass Air Flow Sensor (g/s)", "Air flow rate (MAF) (g/s)"]) assert.equal(parseLog(`Time (s),${name}\n${rows(5, (i) => `${i},8`)}`).columns[0].role, "maf", name);
+  const log = parseLog(`Time (s);RPM (rpm);MAF (g/s);Wert\n${rows(5, (i) => `${i}.250;1500.000;8.125;12,5`).replace("1.250", "0.250")}`);
+  assert.deepEqual(log.columns.map((c) => c.v[0]), [1500, 8.125, 12.5]);
+});
+
 test("trims no engine can have are not averaged into a table", () => {
   assert.match(trimTable(trims(60, { b1: () => 90 })).reason, /60 %/);
 });

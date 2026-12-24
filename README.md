@@ -74,6 +74,8 @@ Plain JavaScript modules, no dependencies. They run in a browser, in a worker an
 
 - It doesn't say that a part is bad. It shows where the trim is off, which tells you where to look.
 - It doesn't talk to a car, and it doesn't make a corrected table or tune for an engine computer.
+- A trim counts for an air flow read within a second of it, or that stayed in the same band around it.
+- Two columns of one kind that disagree give no table.
 - A band needs 10 separate readings to get a number. Copies of the same row count once, at most one reading a second counts,
   and a trim beyond 60 % is left out, because apps save 99.2 % or -100 % when the car gave no answer.
 

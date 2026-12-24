@@ -28,9 +28,9 @@ const SAE = "( \\(sae\\))?$";
 const ROLES = [
   ["rpm", new RegExp(`^(engine )?rpm${SAE}|^engine speed${SAE}`)],
   ["speed", new RegExp(`^vehicle speed${SAE}|^speed( \\(obd\\))?$|^vss$`)],
-  ["maf", new RegExp(`^mass air ?flow( rate)?${SAE}|^maf( air ?flow( rate)?)?$`), /^(g\/s(ec)?|lb\/min|kg\/hr?)$/i],
+  ["maf", new RegExp(`^mass air ?flow( sensor( a)?)?( rate)?${SAE}|^maf( sensor)?( air ?flow( rate)?)?$|^(mass )?air ?flow rate \\(maf\\)$`), /^(gm?\/s(ec)?|lb\/min|kg\/hr?)$/i],
   ["coolant", new RegExp(`^(engine )?coolant( temp(erature)?)?${SAE}|^ect$`)],
-  ["load", new RegExp(`^(calculated )?(engine )?load( value)?${SAE}|^load_pct$`), /^%$/],
+  ["load", new RegExp(`^(calculated? )?(engine )?load( value)?${SAE}|^load_pct$`), /^%$/],
   ["throttle", new RegExp(`^(absolute )?throttle( position)?( ?\\(manifold\\))?${SAE}|^tp$`)],
   ["iat", new RegExp(`^intake air temp(erature)?${SAE}|^iat$`)],
   ["map", new RegExp(`^(intake )?manifold (absolute )?pressure${SAE}|^map$`)],
@@ -38,9 +38,9 @@ const ROLES = [
   ["loop", /^fuel ?sys(tem)? ?[1a]?( status)?$|^fuel status$/],
 ];
 function roleOf(name, unit) {
-  const n = name.toLowerCase();
+  const n = name.toLowerCase().replace(/\.obdii$/, ""); // FORScan names the module: RPM.OBDII
   // Subaru's names, used by RomRaider: A/F correction is the short-term trim, A/F learning the long-term one.
-  if (unit === "%" && /trim|^(st|lt|shrt|long)ft|^a\/f (correction|learning)/.test(n) && !/sensor|oxygen|\bo2|secondary|cylinder|ft\d\d|\bs\d\b|b\ds\d|target|desired|command|total|cell|\+/.test(n)) {
+  if (unit === "%" && /trim|^(st|lt|shrt|long)ft|^(short|long) ft\b|^a\/f (correction|learning)/.test(n) && !/sensor|oxygen|\bo2|secondary|cylinder|ft\d\d|\bs\d\b|b\ds\d|target|desired|command|total|cell|\+/.test(n)) {
     const kind = /short|^st|^shrt|correction/.test(n) ? "stft" : /long|^lt|learning/.test(n) ? "ltft" : "";
     const bank = n.match(/bank ?(\d)|\bb(\d)\b|(?:ft|#)(\d)$/)?.slice(1).find(Boolean) ?? n.match(/\b([12])\b(?!.*\b[12]\b)/)?.[1] ?? "1";
     return kind && bank < 3 ? kind + bank : undefined;
@@ -197,7 +197,7 @@ export function createReader() {
       const times = (seen.get(raw.trim()) ?? 0) + 1;
       seen.set(raw.trim(), times);
       const col = column(times > 1 ? `${raw.trim()}#${times}` : raw, unitCells?.[i], own);
-      if (col && times > 1) Object.assign(col, nameAndUnit(raw, unitCells?.[i], own)), col.name += ` (${times})`;
+      if (col && times > 1) Object.assign(col, nameAndUnit(raw, unitCells?.[i], own)), col.plain = col.name, col.name += ` (${times})`;
       return col ?? null;
     });
   }
@@ -221,8 +221,9 @@ export function createReader() {
     scale = known ?? (+cell > 1e11 ? 1e-3 : 1);
     noTimeUnit = !known && !(+cell > 1e9) && !clockTime(cell);
     // 12,5 somewhere and 12.5 nowhere: this file writes decimal commas.
+    const dots = data.some((f) => f.some((v) => /^\s*[-+]?0\.\d+\s*$/.test(v))); // 0.250 is never a thousand, so the dot is a decimal point
     const values = data.flatMap((f) => f.filter((_, i) => i !== col && !POSITION.test(cells[i] ?? "")));
-    commaDecimals = values.some((v) => /^\s*[-+]?[\d.]*,\d+\s*$/.test(v)) && !values.some((v) => /^\s*[-+]?[\d,]*\.(\d{1,2}|\d{4,})\s*$/.test(v)) &&
+    commaDecimals = !dots && values.some((v) => /^\s*[-+]?[\d.]*,\d+\s*$/.test(v)) && !values.some((v) => /^\s*[-+]?[\d,]*\.(\d{1,2}|\d{4,})\s*$/.test(v)) &&
       (sep !== "," || values.some((v) => /,(\d{1,2}|\d{4,})\s*$/.test(v)));
     const names = cells.map((c) => c.trim().toLowerCase());
     hidden = names.filter((c) => POSITION.test(c)).length;
@@ -297,21 +298,24 @@ export function createReader() {
       if (last && split(last, header.sep).length >= header.cells.length) line(last);
       if (rows > 1 && tooWide > rows / 2) throw new LogError("comma-clash");
       if (rows < 2) throw new LogError("no-rows");
-      const shared = time.slice(0, rows), step = medianStep(shared), words = [], full = [];
+      const shared = time.slice(0, rows), step = medianStep(shared), words = [], full = [], is = new Map();
       for (const c of columns) {
         const col = { name: c.name, unit: c.unit, t: longCols ? c.t.slice(0, c.n) : shared, v: c.v.slice(0, longCols ? c.n : rows), step: 0, count: 0, min: Infinity, max: -Infinity, mean: 0 };
         for (const x of col.v) if (x === x) { col.count++; col.mean += x; if (x < col.min) col.min = x; if (x > col.max) col.max = x; }
         col.mean /= col.count;
         col.step = longCols ? medianStep(col.t) : step;
+        is.set(col, roleOf(c.plain ?? c.name, c.unit));
         if (col.count) full.push(col);
         else if (c.words) words.push(c.name);
       }
       if (full.length === 0) throw new LogError("no-numbers");
       // Some apps write 0 all the way for a reading the car does not have, so such a column gets no role. A long trim may be 0.
       for (const col of full) {
-        const role = roleOf(col.name, col.unit);
+        const role = is.get(col), blank = col.min === 0 && col.max === 0;
         if (role === "loop" && !col.v.every((x) => x !== x || LOOP.includes(x))) continue; // some other code: not guessed at
-        if (role && (col.min !== 0 || col.max !== 0 || role.startsWith("ltft")) && !full.some((c) => c.role === role)) col.role = role;
+        if (!role || (blank && !role.startsWith("ltft"))) continue;
+        if (!full.some((c) => c.role === role)) col.role = role;
+        else if (!blank) col.twin = role; // a second column of the same kind: `clash` in log-math.js looks whether they agree
       }
       for (const col of full) if (/^ltft/.test(col.role) && !full.some((c) => c.role === col.role.replace("lt", "st"))) delete col.role;
       return { rows, seconds: now - joins.length, step, long: Boolean(longCols), joins, skipped, hidden, words, noTimeUnit, columns: full };
