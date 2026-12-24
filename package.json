@@ -1,0 +1,14 @@
+{
+  "name": "obd2-log-tools",
+  "version": "1.0.0",
+  "description": "Reads OBD2 drive logs (CSV) and works out total fuel trim by air flow",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "homepage": "https://ierlmotors.com/obd2-log-viewer",
+  "repository": "github:ierlmotors/obd2-log-tools",
+  "engines": { "node": ">=22" },
+  "bin": { "obd2-log": "./cli.js" },
+  "exports": { "./log-parse.js": "./src/log-parse.js", "./log-math.js": "./src/log-math.js", "./maf-math.js": "./src/maf-math.js" },
+  "scripts": { "test": "node --test" }
+}
