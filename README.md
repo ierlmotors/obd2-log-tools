@@ -74,6 +74,8 @@ Plain JavaScript modules, no dependencies. They run in a browser, in a worker an
 
 - It doesn't say that a part is bad. It shows where the trim is off, which tells you where to look.
 - It doesn't talk to a car, and it doesn't make a corrected table or tune for an engine computer.
+  To read codes from a car, use our free [online scanner](https://ierlmotors.com/online-obd2-scanner) (USB ELM327 adapter);
+  our paid [desktop app](https://ierlmotors.com/software) records drives to CSV.
 - A trim counts for an air flow read within a second of it, or that stayed in the same band around it.
 - Two columns of one kind that disagree give no table.
 - A band needs 10 separate readings to get a number. Copies of the same row count once, at most one reading a second counts,

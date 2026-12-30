@@ -107,6 +107,8 @@ test("by hand: short plus long, and what it means", () => {
   assert.equal(byHand("5", "abc").total, undefined);
   assert.match(words(byHand("5", "400").say), /−100/);
   assert.equal(byHand("2,5", "1").total, 3.5, "a decimal comma");
+  assert.equal(byHand("3.1%", "-9.4 %").total, -6.3, "scan tools show the percent sign");
+  assert.equal(byHand("0x10", "1").total, undefined, "not a number a scan tool shows");
 });
 
 test("the text to copy holds the bands and nothing about the person", () => {
