@@ -36,7 +36,7 @@ We opened real logs from Torque Pro, Car Scanner ELM OBD2, OBD Fusion, OBDLink, 
 Those files belong to other people, so they are not here. The tests use small logs written by hand in the same layouts.
 
 It handles tabs, semicolons and decimal commas, a repeated header after a stop, units on their own line, one value per
-line, and UTF-8, UTF-16 and Windows text. It never reads position or VIN columns.
+line, and UTF-8, UTF-16 and Windows text. It skips columns named as a position (latitude, longitude, lat, lon) or a VIN.
 
 A log it can't open is a bug we want to hear about. Open an issue with the header line and two or three rows. **Take out
 the VIN and your location first.**

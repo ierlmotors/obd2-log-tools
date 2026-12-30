@@ -16,13 +16,14 @@ const TIME_NAMES = [
   /^gps time$/, // last: Torque writes "-" here without a GPS fix
 ];
 const TIME_UNITS = { s: 1, sec: 1, secs: 1, seconds: 1, ms: 1e-3, msec: 1e-3, milliseconds: 1e-3, min: 60, minutes: 60 };
-const POSITION = /latitude|longt?itude|\bvin\b/i; // never read: the page has no use for where you drove or whose car it is
+const POSITION = /latitud|longt?itud|(?<![a-z0-9])vin(?![a-z0-9])|^\s*(gps[ _]?)?(lat|lon|lng|long)\s*([([]|$)/i; // never read: the page has no use for where you drove or whose car it is
 
 const VIN = /(?<![a-z0-9])(?=[a-z0-9]*[a-z])[a-hj-npr-z0-9]{13}\d{4}(?![a-z0-9])/gi; // inside a longer column name: on a screenshot it would tell whose car it is
 
 const UNITS = new Set(("c f k degc degf deg degrees rpm mph kph mv v a ma w kw hp ps nm g m km mi mile miles ft feet s sec ms min h hr kpa mpa hpa pa psi " +
   "bar mbar inhg inh2o mmhg hz khz mpg kpl l gal µt afr lambda :1 lb•ft lb-ft ft-lb").split(" "));
-const isUnit = (u) => u.length <= 14 && !/bank|sensor/i.test(u) && (/[%°℃℉/²³λ·]/.test(u) || UNITS.has(u.toLowerCase()));
+const DEGREES = /^(?:[°º]|deg(?:rees)? ?)?(c(?:elsius)?|f(?:ahrenheit)?)$/i; // degC, deg F, Celsius
+const isUnit = (u) => DEGREES.test(u) || u.length <= 14 && !/bank|sensor/i.test(u) && (/[%°℃℉/²³λ·]/.test(u) || UNITS.has(u.toLowerCase()));
 const OWN_UNITS = { c: "°C", kph: "km/h", pct: "%", gps: "g/s", kpa: "kPa", pa: "Pa", v: "V", ma: "mA", ms: "ms", s: "s" };
 
 /** What a column is, by the names the apps give it. Only the units in `unit` count: load in g/rev is not load in %. */
@@ -66,6 +67,7 @@ function nameAndUnit(raw, unitCell, own) {
     if (!unit && /^[sl]tft ?b?\d$/.test(name)) unit = "%"; // our first logs did not say so
   }
   if (!unit && /^(engine )?rpm$/i.test(name)) unit = "rpm"; // the name is the unit
+  if (unit.length > 1) unit = unit.replace(DEGREES, (_, letter) => `°${letter[0].toUpperCase()}`);
   return { name: name.replace(VIN, "(VIN)").slice(0, 80), unit: unit.replace("℃", "°C").replace("℉", "°F").slice(0, 16) };
 }
 
