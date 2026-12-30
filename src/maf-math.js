@@ -135,7 +135,10 @@ export function meaning(table) {
 
 /** The short and the long trim typed by hand: { total, say } or only { say } when they are not two trims. */
 export function byHand(short, long) {
-  const [a, b] = [short, long].map((x) => (x.trim() === "" ? NaN : +x.trim().replace(",", ".").replace("−", "-")));
+  const [a, b] = [short, long].map((x) => {
+    const n = x.trim().replace(/\s*%$/, "").replace(",", ".").replace("−", "-");
+    return /^[+-]?(\d+\.?\d*|\.\d+)$/.test(n) ? +n : NaN;
+  });
   if (Number.isNaN(a) || Number.isNaN(b)) return { say: [["Type both numbers as your scan tool shows them, with the minus sign when there is one."]] };
   if (Math.abs(a) > 100 || Math.abs(b) > 100) return { say: [["A fuel trim lies between −100 and +100 %."]] };
   const total = Math.round((a + b) * 10) / 10, size = Math.abs(total);
