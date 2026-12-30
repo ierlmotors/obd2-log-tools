@@ -2,7 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseLog } from "../src/log-parse.js";
 import { trimTable } from "../src/log-math.js";
@@ -49,4 +51,17 @@ test("the command line: tables for a log, plain words and exit code 1 for a bad 
   assert.equal(bad.status, 1); assert.match(bad.stderr, /^[A-Z].*\.\n$/);
   assert.equal(none.status, 1); assert.match(none.stderr, /ENOENT/);
   assert.equal(cli().status, 2);
+});
+
+test("the command line says what it assumed or left out", () => {
+  const dir = mkdtempSync(join(tmpdir(), "obd2-log-")), file = join(dir, "log.csv");
+  try {
+    writeFileSync(file, `time,rpm,state,Coolant (°C),MAF (g/s),STFT B1 (%),LTFT B1 (%)\n${Array.from({ length: 30 }, (_, i) => `${i * 1000},${900 + i},on,30,4,1,0`).join("\n")}\nend,,,,,,`);
+    const out = cli(file).stdout;
+    assert.match(out, /time column gives no unit.*seconds/);
+    assert.match(out, /stopped and went on again 29 times/);
+    assert.match(out, /1 line without a time/);
+    assert.match(out, /hold words and not numbers: 1 column\b/);
+    assert.doesNotMatch(cli(at("../logs/toyota-camry-2017-drive.csv")).stdout, /Note:/);
+  } finally { rmSync(dir, { recursive: true }); }
 });

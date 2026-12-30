@@ -57,7 +57,7 @@ function middleHalf(values) {
 
 /**
  * Total trim (short + long) per bank by air flow, in g/s. A row is one reading of the short trim, with the air flow of that
- * moment (see `beside`); the other values are the last ones read, at most 5 s before. Gives { by, banks, warm, status, used, left, bands: [{ label, rows, trims, spread }] }, where
+ * moment (see `beside`); the other values are the last ones read, at most 5 s before. Gives { by, banks, warm, status, load, used, left, bands: [{ label, rows, trims, spread }] }, where
  * `left` counts the rows that say nothing about the sensor, or { reason, left } when there is no honest table.
  */
 export function mafTable(log) {
@@ -97,7 +97,7 @@ export function mafTable(log) {
   const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length, real = banks.map((_, b) => b).filter((b) => found.some((f) => f.totals[b].length)), all = found.flatMap((b) => b.totals[real[0]]);
   if (Math.abs(mean(all)) > 60) return { reason: ABSURD };
   return {
-    by: "maf", banks: real.map((b) => banks[b]), warm, status: Boolean(loop), used, left,
+    by: "maf", banks: real.map((b) => banks[b]), warm, status: Boolean(loop), load: Boolean(load), used, left,
     bands: found.map((b, i) => ({
       label: bandLabel(EDGES[i], EDGES[i + 1], "g/s"), rows: b.rows,
       trims: real.map((k) => (b.seen[k].enough ? mean(b.totals[k]) : null)), spread: real.map((k) => (b.seen[k].enough ? middleHalf(b.totals[k]) : null)),
@@ -153,7 +153,7 @@ export function mafText(log, table) {
   const { length, rows, often } = lengthText(log), cell = (x) => (x === null ? "too few" : signed(x)).padStart(10);
   return [
     `Air flow check from an OBD2 log: ${length} long, ${rows} ${log.long ? "values" : "rows"}${often && `, ${often}`}`,
-    `Total fuel trim (short + long), ${table.warm ? "warm engine, " : ""}steady engine speed, ${table.status ? "closed loop" : "under 80 % load"}: ${table.used.toLocaleString("en-US")} rows`,
+    `Total fuel trim (short + long), ${table.warm ? "warm engine, " : ""}steady engine speed, ${table.status ? "closed loop" : table.load ? "under 80 % load" : "engine load not known"}: ${table.used.toLocaleString("en-US")} rows`,
     "",
     `${"Air flow".padEnd(16)}${"Rows".padStart(6)}${table.banks.map((b) => `Bank ${b}`.padStart(10)).join("")}`,
     ...table.bands.map((b) => `${b.label.padEnd(16)}${String(b.rows).padStart(6)}${b.trims.map(cell).join("")}`),

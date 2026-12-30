@@ -126,3 +126,10 @@ test("500,000 rows are worked out in time", { timeout: 60000 }, () => {
   console.log(`500,000 rows checked: ${ms.toFixed(0)} ms`);
   assert.ok(table.used > 100000 && ms < 10000, `${ms} ms`);
 });
+
+test("the text says under 80 % load only when the log has the load", () => {
+  const without = parseLog(`time (s),rpm,Coolant (°C),MAF (g/s),STFT B1 (%),LTFT B1 (%)\n${Array.from({ length: 30 }, (_, i) => `${i},${900 + i},90,4,${i % 3},0`).join("\n")}`);
+  const said = mafText(without, mafTable(without));
+  assert.doesNotMatch(said, /80 % load/);
+  assert.match(said, /engine load not known/);
+});

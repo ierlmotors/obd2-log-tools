@@ -398,3 +398,18 @@ test("500,000 rows (about 50 MB) are read in time and in small steps", () => {
   console.log(`500,000 rows: ${Math.round(ms)} ms, longest step ${Math.round(longest)} ms`);
   assert.ok(ms < 20000, `${ms} ms`); // the CI runner has one slow core; about 2 s on a laptop
 });
+
+test("a coolant unit in words is a temperature too, so a cold engine stays out", () => {
+  for (const [unit, cold, hot] of [["degC", 30, 90], ["deg C", 30, 90], ["Celsius", 30, 90], ["ºC", 30, 90], ["degF", 90, 190], ["deg F", 90, 190], ["Fahrenheit", 90, 190]]) {
+    assert.match(trimTable(trims(60, { unit, ect: cold })).reason ?? "a table", /warm engine/, unit);
+    assert.equal(trimTable(trims(60, { unit, ect: hot })).warm, true, unit);
+  }
+  const bare = parseLog(`time (s),rpm,Coolant,MAF (g/s),STFT B1 (%),LTFT B1 (%)\n${rows(30, (i) => `${i},${900 + i},30,4,1,0`)}`);
+  assert.match(forumText(bare, trimTable(bare)), /no coolant reading with its unit, cold rows may be in/);
+});
+
+test("short names for position and a VIN after an underscore are not read; sideways g and long trims are", () => {
+  const log = parseLog("time (s),Lat,Lon (deg),lng,gps_lat,GPS Long,Latitud,vehicle_vin,Lat G (g),Long FT #1 (%),Short FT #1 (%)\n0,1,2,3,4,5,6,7,8,9,10\n1,1,2,3,4,5,6,7,8,9,11");
+  assert.deepEqual(log.columns.map((c) => c.name), ["Lat G", "Long FT #1", "Short FT #1"]);
+  assert.equal(log.hidden, 7);
+});

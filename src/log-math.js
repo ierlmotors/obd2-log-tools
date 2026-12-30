@@ -199,7 +199,7 @@ export function forumText(log, table) {
   if (list) out.push(`Readings: ${list}`);
   if (table.bands) {
     const width = 16, cell = (x) => (x === null ? "too few" : signed(x)).padStart(10);
-    out.push("", `Total fuel trim (short + long), ${table.warm ? "warm engine only" : "no coolant reading, cold rows may be in"}`);
+    out.push("", `Total fuel trim (short + long), ${table.warm ? "warm engine only" : "no coolant reading with its unit, cold rows may be in"}`);
     out.push(`${(table.by === "maf" ? "Air flow" : "Engine load").padEnd(width)}${"Rows".padStart(6)}${table.banks.map((b) => `Bank ${b}`.padStart(10)).join("")}`);
     for (const b of table.bands) out.push(`${b.label.padEnd(width)}${String(b.rows).padStart(6)}${b.trims.map(cell).join("")}`);
   }
