@@ -1,7 +1,7 @@
 # obd2-log-tools
 
 Reads the CSV drive logs that OBD2 apps save, and works out total fuel trim (short + long) by air flow.
-Comes with four real drive logs you can use for your own project.
+Comes with four real drive logs and raw recordings of an ELM327 adapter in three cars, free to use in your own project.
 
 This is the code behind two free pages, where your log stays in your browser:
 [log viewer](https://ierlmotors.com/obd2-log-viewer) and
@@ -56,6 +56,30 @@ the car did not report that reading.
 Column names carry the unit: `coolant_c` is °C, `maf_gps` is grams per second, `stft_b1_pct` is short-term trim of bank 1
 in percent. Columns ending in `_raw` are the maker's own numbers, not converted.
 
+## Recordings of a real adapter
+
+`recordings/` holds what cheap USB ELM327 copies ("v1.5") and three real cars said to each other. Use them to test your
+own OBD2 program without a car. Everything sent to a car only reads.
+
+| File | Car and standard | What is in it |
+|---|---|---|
+| `toyota-camry-2017-can11.txt` | CAN, 11-bit, 500 kbit/s, engine running | Codes, VIN, calibration and supported readings, then 66 different adapter commands. Shows what a copy refuses (`?`), and the junk it sends right after it is plugged in |
+| `honda-civic-2007-can29-check.txt` | CAN, 29-bit, 500 kbit/s, key on, engine off | The search for the right standard (`NO DATA` first), two stored codes, freeze frame and Mode 06. Two computers answer |
+| `honda-civic-2007-can29-live.txt` | Same car, key on, engine off | One minute of live readings, about 65 a second |
+| `mazda-b3000-2003-j1850-mode06.txt` | J1850 PWM, with headers | Pre-CAN Mode 06, and real `<DATA ERROR` lines. Saved by an older script: no times (`-`), a space where the adapter sent `\r`, and no `>` at the end |
+
+One line is one turn: seconds since the start, `>` for sent to the adapter or `<` for its answer, then the text. `\r` is a
+carriage return, `\\` a backslash and `\x81` any other byte. The time is when the first byte went out or came in.
+
+```js
+import { readFileSync } from "node:fs";
+const text = readFileSync("recordings/honda-civic-2007-can29-check.txt", "utf8");
+const turns = [...text.matchAll(/^(\S+) ([<>]) (.*)$/gm)].map(([, seconds, way, said]) => ({ seconds: Number(seconds), sent: way === ">", said }));
+```
+
+The VIN in each answer is replaced by seventeen `1`s, which is a valid test VIN. Apart from that and the older Mazda file, every byte
+is as it was.
+
 ## Use it in your own code
 
 ```js
@@ -87,7 +111,7 @@ Plain JavaScript modules, no dependencies. They run in a browser, in a worker an
 
 ## License
 
-[MIT](LICENSE), for the code and the logs. Use them for anything, also in paid products, as long as you keep the
+[MIT](LICENSE), for the code, the logs and the recordings. Use them for anything, also in paid products, as long as you keep the
 copyright notice.
 
 Made by [IERL Motors](https://ierlmotors.com).
